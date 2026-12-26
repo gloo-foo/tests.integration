@@ -3,12 +3,12 @@
 package integration
 
 import (
-	"context"
-	"io"
+	"bytes"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/gloo-foo/fn"
 	gloo "github.com/gloo-foo/framework"
 )
 
@@ -22,10 +22,8 @@ func TestParallelInstances(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for in, want := range cases {
-		wg.Add(1)
-		go func(in, want string) {
-			defer wg.Done()
-			got, err := runOn(upper(), in)
+		wg.Go(func() {
+			got, err := fn.Of(upper()).Lines([]byte(in))
 			if err != nil {
 				t.Errorf("in=%q: %v", in, err)
 				return
@@ -33,7 +31,7 @@ func TestParallelInstances(t *testing.T) {
 			if strings.Join(got, "\n") != want {
 				t.Errorf("in=%q got=%q want=%q", in, got, want)
 			}
-		}(in, want)
+		})
 	}
 	wg.Wait()
 }
@@ -43,11 +41,9 @@ func TestParallelInstances(t *testing.T) {
 func TestReusableStatelessValue(t *testing.T) {
 	cmd := upper() // single shared value
 	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			got, err := runOn(cmd, "go\nrust")
+	for range 50 {
+		wg.Go(func() {
+			got, err := fn.Of(cmd).Lines([]byte("go\nrust"))
 			if err != nil {
 				t.Errorf("execute: %v", err)
 				return
@@ -55,7 +51,7 @@ func TestReusableStatelessValue(t *testing.T) {
 			if len(got) != 2 || got[0] != "GO" || got[1] != "RUST" {
 				t.Errorf("got %q", got)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -67,11 +63,9 @@ func TestReusableStatefulValue(t *testing.T) {
 	cmd := numberLines() // single shared value, per-Execute state
 	want := []string{"1:a", "2:b", "3:c"}
 	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			got, err := runOn(cmd, "a\nb\nc")
+	for range 50 {
+		wg.Go(func() {
+			got, err := fn.Of(cmd).Lines([]byte("a\nb\nc"))
 			if err != nil {
 				t.Errorf("execute: %v", err)
 				return
@@ -86,7 +80,7 @@ func TestReusableStatefulValue(t *testing.T) {
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -94,12 +88,10 @@ func TestReusableStatefulValue(t *testing.T) {
 // TestParallelPipelines composes and runs pipelines concurrently.
 func TestParallelPipelines(t *testing.T) {
 	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 20 {
+		wg.Go(func() {
 			pipe := gloo.Pipe(upper(), numberLines())
-			got, err := runOn(pipe, "x\ny")
+			got, err := fn.Of(pipe).Lines([]byte("x\ny"))
 			if err != nil {
 				t.Errorf("execute: %v", err)
 				return
@@ -107,36 +99,28 @@ func TestParallelPipelines(t *testing.T) {
 			if len(got) != 2 || got[0] != "1:X" || got[1] != "2:Y" {
 				t.Errorf("got %q", got)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
 
 func BenchmarkSequential(b *testing.B) {
-	input := strings.Repeat("test line\n", 1000)
+	input := bytes.Repeat([]byte("test line\n"), 1000)
 	cmd := upper()
-	ctx := context.Background()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		src := gloo.ByteReaderSource([]io.Reader{strings.NewReader(input)})
-		_, _ = gloo.Collect(ctx, cmd.Execute(ctx, src.Stream(ctx)))
+	for b.Loop() {
+		_, _ = fn.Of(cmd).Bytes(input)
 	}
 }
 
 func BenchmarkParallel(b *testing.B) {
-	input := strings.Repeat("test line\n", 1000)
+	input := bytes.Repeat([]byte("test line\n"), 1000)
 	cmd := upper()
-	ctx := context.Background()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		var wg sync.WaitGroup
-		for j := 0; j < 4; j++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				src := gloo.ByteReaderSource([]io.Reader{strings.NewReader(input)})
-				_, _ = gloo.Collect(ctx, cmd.Execute(ctx, src.Stream(ctx)))
-			}()
+		for range 4 {
+			wg.Go(func() {
+				_, _ = fn.Of(cmd).Bytes(input)
+			})
 		}
 		wg.Wait()
 	}
